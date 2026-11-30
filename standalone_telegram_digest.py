@@ -300,7 +300,7 @@ async def cmd_fetch(cfg: dict) -> None:
         for ch in cfg["channels"]:
             ch_norm = normalize_channel(ch)
             try:
-                entity = await client.get_entity(ch_norm)
+                entity = await client.get_input_entity(ch_norm)
             except Exception as e:
                 print(f"  ❌ skip {ch}: {e}")
                 continue
