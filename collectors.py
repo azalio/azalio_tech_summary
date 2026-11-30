@@ -1270,8 +1270,12 @@ class Collectors:
                 "&hl=en-US&gl=US&ceid=US:en"
             ),
             "SpaceX/NASA": "https://news.google.com/rss/search?q=SpaceX+OR+NASA+OR+ESA&hl=en-US&gl=US&ceid=US:en",
+            "Russia AI Policy": "https://news.google.com/rss/search?" + urlencode({
+                "q": "site:pnp.ru (Минцифры OR нейросети)",
+                "hl": "ru", "gl": "RU", "ceid": "RU:ru",
+            }),
         }
-        return self._fetch_rss(feeds, "GOOGLE NEWS", max_per_feed=5, max_total=15)
+        return self._fetch_rss(feeds, "GOOGLE NEWS", max_per_feed=5, max_total=20)
 
     def collect_science(self):
         """NASA, Nature, Space News, Astronomy/Astrophysics RSS."""
