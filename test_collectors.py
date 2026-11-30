@@ -7,6 +7,8 @@ Covers the two helpers introduced for the Watcha (观猹) collector:
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlparse
+from xml.sax.saxutils import escape
 
 import requests
 
@@ -258,6 +260,72 @@ def test_esa_science_filters_mixed_feed_before_dedup(monkeypatch):
     assert f"[NASA] Recent article on 0 - Link: {nasa}" in result
     assert [call.args[0] for call in is_seen.call_args_list] == [nasa, science]
     assert [call.args[0] for call in mark_seen.call_args_list] == [nasa, science]
+
+
+def _rss_response(entries):
+    pub = format_datetime(datetime.now(timezone.utc))
+    items = "".join(
+        f"<item><title>{escape(title)}</title><link>{escape(url)}</link>"
+        f"<pubDate>{pub}</pubDate></item>"
+        for title, url in entries
+    )
+    return Mock(content=f'<rss version="2.0"><channel>{items}</channel></rss>'.encode())
+
+
+def _rss_collector(monkeypatch, get):
+    collector = object.__new__(Collectors)
+    monkeypatch.setattr(collector, "_is_seen", Mock(return_value=False))
+    monkeypatch.setattr(collector, "_mark_seen", Mock())
+    monkeypatch.setattr(collector, "_is_semantic_dup", Mock(return_value=False))
+    add_candidate = Mock()
+    monkeypatch.setattr(collector, "_add_candidate", add_candidate)
+    monkeypatch.setattr("collectors.requests.get", get)
+    return collector, add_candidate
+
+
+def test_google_news_keeps_fifth_reuters_item_after_feed_timeout(monkeypatch):
+    headline = "German cybersecurity agency examines claim RSA-2048 encryption was cracked"
+    url = "https://news.google.com/rss/articles/bsi"
+    reuters = [(f"Recent Reuters article {i}", f"https://news.google.com/rss/articles/{i}")
+               for i in range(4)]
+    reuters += [(headline, url), ("Sixth Reuters article", "https://news.google.com/rss/articles/6")]
+    space = ("Recent space agency article", "https://news.google.com/rss/articles/space")
+
+    def get(feed_url, **_kwargs):
+        query = parse_qs(urlparse(feed_url).query)["q"][0]
+        if query == "artificial intelligence":
+            raise requests.Timeout
+        if query == "site:reuters.com (AI OR Anthropic OR cryptography)":
+            return _rss_response(reuters)
+        if query == "SpaceX OR NASA OR ESA":
+            return _rss_response([space])
+        raise AssertionError(f"Unexpected query: {query}")
+
+    collector, add_candidate = _rss_collector(monkeypatch, get)
+    result = collector.collect_google_news()
+    assert f"[Reuters AI] {headline} - Link: {url}" in result
+    assert f"[SpaceX/NASA] {space[0]} - Link: {space[1]}" in result
+    assert "Sixth Reuters article" not in result
+    assert ("GOOGLE NEWS", "Reuters AI", headline, url) in [
+        call.args for call in add_candidate.call_args_list
+    ]
+
+
+def test_tech_news_collects_techmeme_before_reaching_section_cap(monkeypatch):
+    headline = "Anthropic prepares post-quantum cryptography announcement"
+    url = "https://www.techmeme.com/261130/p1"
+
+    def get(feed_url, **_kwargs):
+        if feed_url == "https://www.techmeme.com/feed.xml":
+            return _rss_response([(headline, url)])
+        return _rss_response([
+            (f"Recent tech article {i}", f"{feed_url.rstrip('/')}/{i}") for i in range(5)
+        ])
+
+    collector, add_candidate = _rss_collector(monkeypatch, get)
+    result = collector.collect_tech_news()
+    assert f"[Techmeme] {headline} - Link: {url}" in result
+    assert add_candidate.call_count == 20
 
 
 def test_freshness_from_iso_missing_is_neutral():

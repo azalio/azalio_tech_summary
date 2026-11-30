@@ -828,9 +828,10 @@ class Collectors:
         return self._fetch_rss(feeds, "ARXIV AI/ML PAPERS", max_per_feed=5, max_total=30)
 
     def collect_tech_news(self):
-        """TechCrunch, Ars Technica, Wired, The Verge, Kod.ru, TechPowerUp RSS."""
+        """Techmeme, TechCrunch, Ars Technica, Wired, The Verge, Kod.ru, TechPowerUp RSS."""
         print("Fetching Tech News RSS...")
         feeds = {
+            "Techmeme": "https://www.techmeme.com/feed.xml",
             "TechCrunch": "https://techcrunch.com/feed/",
             "Ars Technica": "https://feeds.arstechnica.com/arstechnica/technology-lab",
             "The Verge": "https://www.theverge.com/rss/index.xml",
@@ -1264,6 +1265,10 @@ class Collectors:
         print("Fetching Google News RSS...")
         feeds = {
             "AI": "https://news.google.com/rss/search?q=artificial+intelligence&hl=en-US&gl=US&ceid=US:en",
+            "Reuters AI": (
+                "https://news.google.com/rss/search?q=site%3Areuters.com+%28AI+OR+Anthropic+OR+cryptography%29"
+                "&hl=en-US&gl=US&ceid=US:en"
+            ),
             "SpaceX/NASA": "https://news.google.com/rss/search?q=SpaceX+OR+NASA+OR+ESA&hl=en-US&gl=US&ceid=US:en",
         }
         return self._fetch_rss(feeds, "GOOGLE NEWS", max_per_feed=5, max_total=15)
