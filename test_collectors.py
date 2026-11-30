@@ -311,6 +311,28 @@ def test_google_news_keeps_fifth_reuters_item_after_feed_timeout(monkeypatch):
     ]
 
 
+def test_google_news_collects_russian_ai_policy_without_displacing_existing_feeds(monkeypatch):
+    headline = "Нейросети сдадут экзамен на верность традиционным ценностям"
+    url = "https://news.google.com/rss/articles/russian-ai-policy"
+    topic = "site:pnp.ru (Минцифры OR нейросети)"
+
+    def get(feed_url, **_kwargs):
+        params = parse_qs(urlparse(feed_url).query)
+        query = params["q"][0]
+        if query == topic:
+            assert (params["hl"], params["gl"], params["ceid"]) == (["ru"], ["RU"], ["RU:ru"])
+            return _rss_response([(headline, url)])
+        return _rss_response([
+            (f"Recent article on {query} #{i}", f"{feed_url}&item={i}")
+            for i in range(5)
+        ])
+
+    collector, add_candidate = _rss_collector(monkeypatch, get)
+    result = collector.collect_google_news()
+    assert f"[Russia AI Policy] {headline} - Link: {url}" in result
+    assert add_candidate.call_count == 16
+
+
 def test_tech_news_collects_techmeme_before_reaching_section_cap(monkeypatch):
     headline = "Anthropic prepares post-quantum cryptography announcement"
     url = "https://www.techmeme.com/261130/p1"
