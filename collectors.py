@@ -317,13 +317,15 @@ class Collectors:
             print(f"  _read_and_clear: failed to truncate {path}: {e}")
         return data
 
-    def _fetch_rss(self, feeds, source_label, max_per_feed=5, max_total=20, max_age_days=7):
+    def _fetch_rss(self, feeds, source_label, max_per_feed=5, max_total=20, max_age_days=7,
+                   link_filters=None):
         """Generic RSS fetcher with URL + semantic dedup. Skips entries older than max_age_days."""
         import time as _time
         content = f"{source_label}:\n"
         count = 0
         cutoff_ts = _time.time() - max_age_days * 86400
         for name, url in feeds.items():
+            accept_link = (link_filters or {}).get(name)
             try:
                 # Fetch with an explicit timeout instead of letting feedparser
                 # fetch via urllib — feedparser.parse(url) has NO timeout and a
@@ -350,6 +352,8 @@ class Collectors:
                         except (TypeError, ValueError, OverflowError):
                             pass
                     link = str(entry.get("link") or "")
+                    if accept_link is not None and not accept_link(link):
+                        continue
                     if self._is_seen(link):
                         continue
                     self._mark_seen(link, f"{source_label}:{name}")
@@ -1275,13 +1279,19 @@ class Collectors:
             "Phys.org Astro": "https://phys.org/rss-feed/space-news/astronomy/",
             "Astronomy.com": "https://www.astronomy.com/feed/",
             "ESO": "https://feeds.feedburner.com/EsoTopNews",
-            "ESA Science": "https://www.esa.int/rssfeed/Our_Activities/Space_Science",
+            "ESA Science": "https://www.esa.int/rss/latest-news-homepage.rss",
             "Chandra X-ray": "https://chandra.si.edu/blog/rss.xml",
         }
         astro_papers = {
             "astro-ph": "http://export.arxiv.org/rss/astro-ph",
         }
-        content = self._fetch_rss(feeds, "SCIENCE & SPACE", max_per_feed=5, max_total=20)
+        def esa_science(link):
+            url = urlparse(link)
+            return (url.scheme == "https" and url.hostname == "www.esa.int"
+                    and url.path.startswith("/articles/about-us/directorates/science/"))
+
+        content = self._fetch_rss(feeds, "SCIENCE & SPACE", max_per_feed=5, max_total=20,
+                                  link_filters={"ESA Science": esa_science})
         papers = self._fetch_rss(astro_papers, "ARXIV ASTROPHYSICS", max_per_feed=8, max_total=8)
         if papers and content:
             return content + "\n" + papers
@@ -1289,39 +1299,39 @@ class Collectors:
 
     def collect_habr(self):
         """Habr top daily articles with score >= 100."""
+        from bs4 import BeautifulSoup
+
         print("Fetching Habr top daily...")
         try:
-            resp = requests.get(
-                "https://habr.com/kek/v2/articles/",
-                params={"sort": "rating", "period": "daily", "score": "100",
-                        "fl": "ru", "hl": "ru"},
-                timeout=15,
-            )
+            resp = requests.get("https://habr.com/ru/articles/top/daily/", timeout=15)
             resp.raise_for_status()
-            data = resp.json()
-            articles = data.get("publicationIds", [])
-            articles_data = data.get("publicationRefs", {})
-        except Exception as e:
+        except requests.RequestException as e:
             print(f"  Habr error: {e}")
             return ""
 
         content = "HABR (top daily, score>=100):\n"
         count = 0
-        for aid in articles:
-            art = articles_data.get(str(aid), {})
-            if not art:
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for card in soup.select("article"):
+            anchor = card.select_one("h2 a.tm-title__link[href]")
+            rating = card.select_one(".tm-votes-meter__value_rating")
+            if anchor is None or rating is None:
                 continue
-            habr_url = f"https://habr.com/ru/articles/{aid}/"
+            article = re.fullmatch(r"/ru/(?:companies/[^/]+/)?articles/([0-9]+)/?",
+                                   str(anchor.get("href")))
+            title = anchor.get_text(" ", strip=True)
+            raw_score = rating.get_text(strip=True)
+            if not article or not title or not re.fullmatch(r"[+-]?[0-9]+", raw_score):
+                continue
+            score = int(raw_score)
+            if score < 100:
+                continue
+            habr_url = f"https://habr.com/ru/articles/{article[1]}/"
             if self._is_seen(habr_url):
                 continue
             self._mark_seen(habr_url, "Habr")
-            title = (art.get("titleHtml") or "").strip()
-            stats = art.get("statistics", {})
-            score = stats.get("score", 0)
-            if score < 100:
-                continue
-            lead = art.get("leadData", {}).get("textHtml", "")
-            desc = re.sub(r'<[^>]+>', '', lead)[:300].strip()
+            lead = card.select_one(".article-formatted-body")
+            desc = lead.get_text(" ", strip=True)[:300].strip() if lead else ""
             if self._is_semantic_dup(title, "Habr", habr_url, desc):
                 continue
             content += f"- {title} ({score} pts) - Link: {habr_url}\n"
