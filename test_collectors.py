@@ -5,6 +5,10 @@ Covers the two helpers introduced for the Watcha (观猹) collector:
 ``_flatten_richtext`` (TipTap/ProseMirror doc -> plain text)."""
 
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from unittest.mock import Mock
+
+import requests
 
 from collectors import Collectors
 
@@ -174,6 +178,86 @@ def test_china_news_excludes_dead_china_daily_feeds(monkeypatch):
     assert captured["section"] == "CHINA NEWS"
     assert captured["max_per_feed"] == 3
     assert captured["max_total"] == 12
+
+
+def test_habr_daily_keeps_scored_articles_only(monkeypatch):
+    collector = object.__new__(Collectors)
+    monkeypatch.setattr(collector, "_is_seen", Mock(return_value=False))
+    mark_seen = Mock()
+    semantic_dup = Mock(return_value=False)
+    add_candidate = Mock()
+    monkeypatch.setattr(collector, "_mark_seen", mark_seen)
+    monkeypatch.setattr(collector, "_is_semantic_dup", semantic_dup)
+    monkeypatch.setattr(collector, "_add_candidate", add_candidate)
+
+    def card(path, score):
+        rating = f'<span class="tm-votes-meter__value_rating">{score}</span>' if score else ""
+        return (f'<article><h2><a class="tm-title__link" href="{path}">An article</a></h2>'
+                f'<div class="article-formatted-body">Article context</div>{rating}</article>')
+
+    response = Mock(text="".join([
+        card("/ru/articles/10/", "+99"),
+        card("/ru/articles/11/", None),
+        card("/ru/articles/12/", "unknown"),
+        card("/ru/articles/13/", "+100?"),
+        card("https://example.org/ru/articles/14/", "+120"),
+        card("/ru/companies/team/articles/15/", "+100"),
+    ]))
+    def fetch(url, **_kwargs):
+        if url != "https://habr.com/ru/articles/top/daily/":
+            raise requests.HTTPError("400 Bad Request")
+        return response
+
+    get = Mock(side_effect=fetch)
+    monkeypatch.setattr("collectors.requests.get", get)
+
+    url = "https://habr.com/ru/articles/15/"
+    assert f"An article (100 pts) - Link: {url}" in collector.collect_habr()
+    get.assert_called_once_with("https://habr.com/ru/articles/top/daily/", timeout=15)
+    mark_seen.assert_called_once_with(url, "Habr")
+    semantic_dup.assert_called_once_with("An article", "Habr", url, "Article context")
+    assert add_candidate.call_args.kwargs["engagement"] == 100.0
+
+
+def test_habr_fetch_failure_is_empty(monkeypatch):
+    collector = object.__new__(Collectors)
+    monkeypatch.setattr("collectors.requests.get", Mock(side_effect=requests.Timeout))
+    assert collector.collect_habr() == ""
+
+
+def test_esa_science_filters_mixed_feed_before_dedup(monkeypatch):
+    collector = object.__new__(Collectors)
+    is_seen = Mock(return_value=False)
+    mark_seen = Mock()
+    monkeypatch.setattr(collector, "_is_seen", is_seen)
+    monkeypatch.setattr(collector, "_mark_seen", mark_seen)
+    monkeypatch.setattr(collector, "_is_semantic_dup", Mock(return_value=False))
+    monkeypatch.setattr(collector, "_add_candidate", Mock())
+    esa_path = "/articles/about-us/directorates/science/gaia/news"
+    science = f"https://www.esa.int{esa_path}"
+    unrelated = "https://www.esa.int/articles/about-us/directorates/operations/news"
+    foreign = f"https://example.org{esa_path}"
+    nasa = "https://www.nasa.gov/mission-update/"
+    pub = format_datetime(datetime.now(timezone.utc))
+
+    def rss(*urls):
+        items = "".join(f"<item><title>Recent article on {i}</title><link>{url}</link>"
+                        f"<pubDate>{pub}</pubDate></item>" for i, url in enumerate(urls))
+        return Mock(content=f'<rss version="2.0"><channel>{items}</channel></rss>'.encode())
+
+    def get(url, **_kwargs):
+        if url == "https://www.esa.int/rss/latest-news-homepage.rss":
+            return rss(unrelated, foreign, science)
+        if url == "https://www.nasa.gov/news-release/feed/":
+            return rss(nasa)
+        return rss()
+
+    monkeypatch.setattr("collectors.requests.get", get)
+    result = collector.collect_science()
+    assert f"[ESA Science] Recent article on 2 - Link: {science}" in result
+    assert f"[NASA] Recent article on 0 - Link: {nasa}" in result
+    assert [call.args[0] for call in is_seen.call_args_list] == [nasa, science]
+    assert [call.args[0] for call in mark_seen.call_args_list] == [nasa, science]
 
 
 def test_freshness_from_iso_missing_is_neutral():
