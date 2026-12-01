@@ -1032,6 +1032,16 @@ class TestRadarPrompt:
         assert "ПОТОЛОК ВЫПУСКА: не более 5 пунктов" in VIBE_PROMPT
         assert "Сильнейшее первым" in VIBE_PROMPT
 
+    def test_prompt_filters_routine_paid_platform_updates(self):
+        from main import VIBE_PROMPT
+
+        gate = VIBE_PROMPT.split("ЗАПРЕТНЫЕ ВОРОТА —", 1)[1].split("ПОГРАНИЧНЫЕ СЛУЧАИ:", 1)[0]
+        assert "рядовое обновление платной платформы" in gate
+        assert "инструмент, который работает без подписки на платформу" in gate
+        assert "можно перенести на свой стек" in gate
+        assert "существенное изменение цены или доступности" in gate
+        assert "укажи это в первой фразе, если кандидат прямо об этом говорит" in VIBE_PROMPT
+
     def test_prompt_excludes_security(self):
         from main import VIBE_PROMPT
 
