@@ -1032,6 +1032,17 @@ class TestRadarPrompt:
         assert "ПОТОЛОК ВЫПУСКА: не более 5 пунктов" in VIBE_PROMPT
         assert "Сильнейшее первым" in VIBE_PROMPT
 
+    def test_prompt_leads_with_change_without_overstating_result(self):
+        from main import VIBE_PROMPT
+
+        rule = next(line for line in VIBE_PROMPT.splitlines() if line.startswith("• ПОНЯТНОСТЬ:"))
+        assert "Начни с главного изменения для читателя" in rule
+        assert "последствие выбранного события" in rule
+        assert "Если последствие только возможно, так и скажи в первой фразе" in rule
+        assert "чья это оценка" in rule
+        assert "теоретический результат не означает практический взлом" in rule
+        assert rule.index("Начни с главного изменения для читателя") < rule.index("Механизм,")
+
     def test_prompt_filters_routine_paid_platform_updates(self):
         from main import VIBE_PROMPT
 
