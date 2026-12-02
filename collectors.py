@@ -1658,7 +1658,27 @@ class Collectors:
             "Brendan Gregg": "https://www.brendangregg.com/blog/rss.xml",
             "Julia Evans": "https://jvns.ca/atom.xml",
         }
-        return self._fetch_rss(feeds, "INFRA / DEVOPS / SRE", max_per_feed=2, max_total=32)
+        def aws_whats_new(link):
+            try:
+                url = urlparse(link)
+            except ValueError:
+                return False
+            return url.scheme == "https" and url.netloc == "aws.amazon.com" and re.fullmatch(
+                r"/about-aws/whats-new/[0-9]{4}/[0-9]{2}/"
+                r"(?:(?:amazon-)?(?:eks|karpenter)-|"
+                r"(?:amazon-bedrock-)?agentcore-(?:runtime|harness)-|claude-managed-agents-|"
+                r"(?:amazon-)?bedrock-(?:gateway|[a-z0-9-]*(?:inference|smart-routing))-|"
+                r"(?:amazon-)?(?:ec2-)?inference-)[a-z0-9-]+/?",
+                url.path,
+            ) is not None
+
+        section = "INFRA / DEVOPS / SRE"
+        infra = self._fetch_rss(feeds, section, max_per_feed=2, max_total=32)
+        aws = self._fetch_rss(
+            {"AWS What's New": "https://aws.amazon.com/about-aws/whats-new/recent/feed/"},
+            section, max_per_feed=8, max_total=8, link_filters={"AWS What's New": aws_whats_new},
+        )
+        return infra + aws.removeprefix(f"{section}:\n") if infra else aws
 
     def collect_ai_labs(self):
         """Official lab blogs (OpenAI, DeepMind, Meta, Google Research) and

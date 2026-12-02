@@ -10,6 +10,7 @@ from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape
 
+import pytest
 import requests
 
 from collectors import Collectors
@@ -281,6 +282,80 @@ def _rss_collector(monkeypatch, get):
     monkeypatch.setattr(collector, "_add_candidate", add_candidate)
     monkeypatch.setattr("collectors.requests.get", get)
     return collector, add_candidate
+
+
+_AWS_WHATS_NEW_FEED = "https://aws.amazon.com/about-aws/whats-new/recent/feed/"
+_AWS_NOTICE = "https://aws.amazon.com/about-aws/whats-new/2026/12/"
+
+
+def test_aws_whats_new_filters_before_dedup_without_using_infra_slots(monkeypatch):
+    slugs = ["agentcore-runtime-strands-box", "claude-managed-agents-amazon-bedrock-preview",
+             "amazon-bedrock-gateway-smart-routing-gated-preview", "eks-supports-iam-for-agents-preview"]
+    aws = [(f"Unrelated AWS product announcement {i}", f"{_AWS_NOTICE}redshift-{i}/")
+           for i in range(22)]
+    aws[0] = ("EKS notice on an unrelated host", "https://example.org/about-aws/whats-new/2026/12/eks-foreign/")
+    for pos, slug in zip((6, 8, 21, 22), slugs):
+        aws[pos - 1] = (f"AWS launch announcement: {slug}", f"{_AWS_NOTICE}{slug}/")
+    aws += [(f"Amazon EKS feature announcement {i}", f"{_AWS_NOTICE}eks-feature-{i}/")
+            for i in range(5)]
+
+    def get(url, **_kwargs):
+        if url == _AWS_WHATS_NEW_FEED:
+            return _rss_response(aws)
+        return _rss_response([(f"Infrastructure article #{i}", f"{url}?item={i}") for i in range(3)])
+
+    collector, add_candidate = _rss_collector(monkeypatch, get)
+    is_seen = Mock(return_value=False)
+    mark_seen = Mock()
+    semantic_dup = Mock(return_value=False)
+    monkeypatch.setattr(collector, "_is_seen", is_seen)
+    monkeypatch.setattr(collector, "_mark_seen", mark_seen)
+    monkeypatch.setattr(collector, "_is_semantic_dup", semantic_dup)
+    result = collector.collect_infra_news()
+    candidates = [call.args for call in add_candidate.call_args_list]
+    infra, aws = candidates[:32], candidates[32:]
+    assert all(source != "AWS What's New" for _, source, _, _ in infra)
+    urls = [f"{_AWS_NOTICE}{slug}/" for slug in slugs] + [f"{_AWS_NOTICE}eks-feature-{i}/" for i in range(4)]
+    assert [(section, source, url) for section, source, _, url in aws] == [
+        ("INFRA / DEVOPS / SRE", "AWS What's New", url) for url in urls
+    ]
+    assert result.count("INFRA / DEVOPS / SRE:\n") == 1
+    assert all(url in result for url in urls)
+    candidate_urls = [url for _, _, _, url in candidates]
+    assert [call.args[0] for call in is_seen.call_args_list] == candidate_urls
+    assert [call.args[0] for call in mark_seen.call_args_list] == candidate_urls
+    assert [call.args[2] for call in semantic_dup.call_args_list] == candidate_urls
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_aws_whats_new_unavailable_keeps_existing_infra_output(monkeypatch, timeout):
+    def get(url, **_kwargs):
+        if url == _AWS_WHATS_NEW_FEED and timeout:
+            raise requests.Timeout
+        if url == "https://kubernetes.io/feed.xml":
+            return _rss_response([("Existing Kubernetes release", "https://kubernetes.io/release/")])
+        return _rss_response([])
+
+    fetch = Mock(side_effect=get)
+    collector, _ = _rss_collector(monkeypatch, fetch)
+    assert collector.collect_infra_news() == (
+        "INFRA / DEVOPS / SRE:\n[Kubernetes] Existing Kubernetes release - Link: https://kubernetes.io/release/\n"
+    )
+    assert [call.args for call in fetch.call_args_list].count((_AWS_WHATS_NEW_FEED,)) == 1
+
+
+def test_aws_whats_new_only_source_keeps_section_header(monkeypatch):
+    title = "Karpenter announces new scheduling feature"
+    url = f"{_AWS_NOTICE}karpenter-scheduling/"
+
+    def get(feed_url, **_kwargs):
+        return _rss_response([(title, url)] if feed_url == _AWS_WHATS_NEW_FEED else [])
+
+    collector, add_candidate = _rss_collector(monkeypatch, get)
+    assert collector.collect_infra_news() == f"INFRA / DEVOPS / SRE:\n[AWS What's New] {title} - Link: {url}\n"
+    assert [call.args for call in add_candidate.call_args_list] == [
+        ("INFRA / DEVOPS / SRE", "AWS What's New", title, url)
+    ]
 
 
 def test_google_news_keeps_fifth_reuters_item_after_feed_timeout(monkeypatch):
