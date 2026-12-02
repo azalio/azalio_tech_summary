@@ -1053,6 +1053,16 @@ class TestRadarPrompt:
         assert "существенное изменение цены или доступности" in gate
         assert "укажи это в первой фразе, если кандидат прямо об этом говорит" in VIBE_PROMPT
 
+    def test_prompt_excludes_synthetic_inference_benchmarks(self):
+        from main import VIBE_PROMPT
+
+        gate = VIBE_PROMPT.split("ЗАПРЕТНЫЕ ВОРОТА —", 1)[1].split("ПОГРАНИЧНЫЕ СЛУЧАИ:", 1)[0]
+        rule = next(line for line in gate.splitlines() if "синтетические стресс-тесты" in line)
+        assert "vLLM" in rule
+        assert "не включай даже с меткой 🔬" in rule
+        assert "реальные продакшен-инциденты" in rule.lower()
+        assert "выпущенные исправления" in rule
+
     def test_prompt_excludes_security(self):
         from main import VIBE_PROMPT
 
