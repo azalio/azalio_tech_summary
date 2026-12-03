@@ -1053,6 +1053,16 @@ class TestRadarPrompt:
         assert "существенное изменение цены или доступности" in gate
         assert "укажи это в первой фразе, если кандидат прямо об этом говорит" in VIBE_PROMPT
 
+    def test_prompt_filters_routine_mcp_integrations(self):
+        from main import VIBE_PROMPT
+
+        gate = VIBE_PROMPT.split("ЗАПРЕТНЫЕ ВОРОТА —", 1)[1].split("ПОГРАНИЧНЫЕ СЛУЧАИ:", 1)[0]
+        assert "рядовые MCP-интеграции" in gate
+        assert "Vercel MCP" in gate and "кредитов команды" in gate
+        assert "меньше ручных шагов" in gate and "шире доступ к моделям" in gate
+        assert "Отсутствие отдельного ключа само по себе не повод для новости" in gate
+        assert "не приписывай релиз подключаемым агентам" in VIBE_PROMPT
+
     def test_prompt_excludes_synthetic_inference_benchmarks(self):
         from main import VIBE_PROMPT
 
