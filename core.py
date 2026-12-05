@@ -5,6 +5,8 @@ import json
 import re
 import shutil
 import tempfile
+import time
+import signal
 
 # Per-provider wall-clock budget for an LLM call. It stays below the hourly cron
 # interval and is configurable for slower provider responses via LLM_TIMEOUT.
@@ -403,6 +405,19 @@ class VibeCore:
 
         return None
 
+    def ask_codex_editor(self, prompt, deadline):
+        env = os.environ.copy()
+        env['PATH'] = ':'.join([os.path.expanduser('~/.npm-global/bin'),
+                                '/home/linuxbrew/.linuxbrew/bin',
+                                os.path.expanduser('~/.local/bin'), env.get('PATH', '')])
+        cli = shutil.which(env.get('CODEX_BIN') or 'codex', path=env['PATH'])
+        if not cli:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(cli, 0)
+        return _clean_llm_output(self._run_codex(cli, prompt, env, min(LLM_TIMEOUT, remaining)))
+
     def _run_subprocess(self, argv, prompt, env, timeout, stdout):
         """Run argv with prompt on stdin; return (returncode, stdout_text, stderr_text).
 
@@ -416,11 +431,15 @@ class VibeCore:
             stderr=subprocess.PIPE,
             text=True,
             env=env,
+            start_new_session=True,
         )
         try:
             out, err = process.communicate(input=prompt, timeout=timeout)
         except subprocess.TimeoutExpired:
-            process.kill()
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             process.communicate()
             raise
         return process.returncode, out, err
