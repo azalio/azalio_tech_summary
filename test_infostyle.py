@@ -1,0 +1,112 @@
+import subprocess
+from unittest.mock import Mock
+
+import pytest
+
+from digest_infostyle import InfostyleError, polish_digest
+
+DRAFT = '• 🔬 Авторы показали прототип для Kubernetes. [Aenix](https://aenix.io/demo)'
+EDITED = '• 🔬 Авторы показали, как работает прототип Kubernetes. [Aenix](https://aenix.io/demo)'
+SOURCES = 'Context: Авторы показали прототип для Kubernetes.\nFull story: https://aenix.io/demo'
+
+
+@pytest.fixture
+def skill(tmp_path):
+    for name in ('SKILL.md', 'references/composition.md', 'references/humanizer.md',
+                 'references/reviewer.md', 'scripts/sanitize.py', 'scripts/slopcheck.py',
+                 'scripts/rules.json'):
+        f = tmp_path / name
+        f.parent.mkdir(exist_ok=True)
+        f.write_text('')
+    (tmp_path / 'scripts/slopcheck.py').write_text(
+        'print(\'{"passed": true, "measurements": {"removed": [], "added": []}}\')')
+    return tmp_path
+
+
+def test_approved_edit(skill):
+    calls = []
+
+    def ask(prompt, deadline):
+        calls.append((prompt, deadline))
+        return EDITED if len(calls) == 1 else 'ВЕРДИКТ: PASS\nБЛОКИРУЕТ\n- нет'
+
+    assert polish_digest(DRAFT, SOURCES, ask, skill) == EDITED
+    assert len(calls) == 2 and calls[0][1] == calls[1][1]
+    assert SOURCES in calls[0][0] and SOURCES in calls[1][0]
+
+
+@pytest.mark.parametrize('bad', [EDITED.replace('aenix.io', 'example.com'),
+                                 EDITED.replace('🔬', '🆕'), 'Нет новостей',
+                                 EDITED.replace('прототип', '7 версий прототипа')])
+def test_rejects_changes_to_digest_contract(skill, bad):
+    with pytest.raises(InfostyleError):
+        polish_digest(DRAFT, SOURCES, lambda *_: bad, skill)
+
+
+def test_reviewer_rejects_both_attempts(skill):
+    outputs = iter([EDITED, 'FAIL: изменился смысл', EDITED, 'FAIL: изменился смысл'])
+    with pytest.raises(InfostyleError, match='review'):
+        polish_digest(DRAFT, SOURCES, lambda *_: next(outputs), skill)
+
+
+def test_missing_skill_and_timeout(skill):
+    with pytest.raises(InfostyleError, match='assets'):
+        polish_digest(DRAFT, SOURCES, lambda *_: pytest.fail('must not call LLM'), skill / 'missing')
+
+    def timeout(*_args):
+        raise subprocess.TimeoutExpired('codex', 1)
+
+    with pytest.raises(InfostyleError, match='timeout'):
+        polish_digest(DRAFT, SOURCES, timeout, skill)
+
+
+@pytest.mark.parametrize('outcome', ['approved', 'quiet', 'held'])
+def test_main_publication_gate(monkeypatch, tmp_path, outcome):
+    import main
+
+    core = Mock()
+    core.ask_llm.return_value = main.NO_NEWS_MARKER if outcome == 'quiet' else DRAFT
+    collectors = Mock()
+    for name in dir(main.Collectors):
+        if name.startswith('collect_'):
+            getattr(collectors, name).return_value = ''
+    collectors.collect_telegram.return_value = SOURCES
+    collectors.candidates = []
+    collectors.source_counts = {}
+    dedup = Mock()
+    dedup.stats.return_value = dict.fromkeys(
+        ['checked', 'duplicates', 'passthrough', 'total_clusters', 'total_items', 'generic_anchors'], 0)
+    dedup.event_signals.return_value = []
+    polish = Mock(return_value=EDITED)
+    if outcome == 'held':
+        polish.side_effect = InfostyleError('review rejected the edit')
+    audit, pending, save = Mock(), Mock(), Mock()
+    for name, value in {
+        'VibeCore': lambda: core, 'Collectors': lambda *_a, **_kw: collectors,
+        'EventDedup': lambda **_kw: dedup, 'polish_digest': polish,
+        'WORKSPACE': str(tmp_path), 'SOURCE_HEALTH_PATH': tmp_path / 'health.json',
+        'load_pending_intel': lambda: '', 'load_last_summary': lambda: '',
+        'load_recent_published': lambda: '', 'clear_pending_intel': Mock(),
+        'log_digest_run': audit, 'save_pending_intel': pending, 'save_summary': save,
+    }.items():
+        monkeypatch.setattr(main, name, value)
+    main.main()
+
+    dedup.close.assert_called_once()
+    if outcome == 'approved':
+        core.send_tg.assert_called_once_with(EDITED, title='WORLD INTEL BRIEF', chat_id=main.DIGEST_CHAT)
+        save.assert_called_once_with(EDITED)
+        assert audit.call_args.args[-1] == EDITED
+        collectors.commit_seen.assert_called_once()
+    elif outcome == 'quiet':
+        polish.assert_not_called()
+        core.send_tg.assert_not_called()
+        collectors.commit_seen.assert_called_once()
+    else:
+        core.send_tg.assert_called_once()
+        assert core.send_tg.call_args.kwargs['title'] == 'DIGEST FAILURE'
+        pending.assert_called_once()
+        collectors.commit_seen.assert_not_called()
+        dedup.mark_reported.assert_not_called()
+        audit.assert_not_called()
+        save.assert_not_called()

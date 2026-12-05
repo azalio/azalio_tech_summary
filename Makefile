@@ -11,7 +11,8 @@ SSH_TARGET ?= azalio@example.com
 REMOTE_DIR ?= /home/azalio/azalio_tech_summary
 
 SSH_OPTS := $(if $(SSH_JUMP),-J $(SSH_JUMP))
-DEPLOY_FILES := main.py core.py collectors.py dedup.py \
+INFOSTYLE_DIR ?= $(HOME)/.claude/skills/infostyle
+DEPLOY_FILES := main.py core.py collectors.py dedup.py digest_infostyle.py test_infostyle.py \
                 ranking.py health.py eval_digest.py x_acquire.py \
                 standalone_reddit_digest.py standalone_telegram_digest.py \
                 standalone_x_digest.py x_sources.example.yaml \
@@ -54,7 +55,11 @@ install:
 test:
 	python3 -m pytest -q
 
-deploy:
+.PHONY: install-infostyle
+install-infostyle:
+	bash deploy/install-infostyle.sh "$(INFOSTYLE_DIR)" "$(SSH_TARGET)" "$(REMOTE_DIR)" "$(SSH_JUMP)"
+
+deploy: install-infostyle
 	@echo "Deploying to $(SSH_TARGET):$(REMOTE_DIR)..."
 	ssh $(SSH_OPTS) $(SSH_TARGET) "mkdir -p $(REMOTE_DIR)"
 	scp $(SSH_OPTS) $(DEPLOY_FILES) $(SSH_TARGET):$(REMOTE_DIR)/

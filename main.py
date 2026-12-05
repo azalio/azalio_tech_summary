@@ -14,6 +14,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 from core import VibeCore
 from collectors import Collectors
 from dedup import EventDedup
+from digest_infostyle import InfostyleError, polish_digest
 import logging
 # Решения дедупа (DUPLICATE / LEXICAL DUPLICATE с emb, overlap и кластером) —
 # в main.log. Без этого ложные слияния невидимы: магнит-кластеры нашли только
@@ -638,13 +639,8 @@ def main():
             dedup.close()
             return
 
-        # Audit the editor's decision (input candidates vs kept digest) before
-        # delivery — captured regardless of whether we post. Quiet hours are
-        # logged too, so the audit trail shows whether "no news" was a genuinely
-        # thin input or the filter over-pruning.
-        log_digest_run(all_intelligence_data, event_signals, summary)
-
         if is_empty_digest(summary):
+            log_digest_run(all_intelligence_data, event_signals, summary)
             # Genuinely quiet hour: the editor found nothing worth posting. Don't
             # spam the channel with a "nothing happened" notice. Advance URL
             # dedup (we *did* adjudicate these candidates, so the same low-value
@@ -657,6 +653,17 @@ def main():
             dedup.close()
             return
 
+        try:
+            summary = polish_digest(summary, all_intelligence_data, core.ask_codex_editor)
+        except InfostyleError as exc:
+            print(f"[INFOSTYLE] held: {exc}")
+            save_pending_intel(all_intelligence_data)
+            core.send_tg("Редактура infostyle не прошла проверку. Выпуск не отправлен.",
+                         title="DIGEST FAILURE")
+            dedup.close()
+            return
+        print("[INFOSTYLE] approved")
+
         # commit_seen + save_summary only after a successful Telegram delivery.
         # If send fails, pending URL marks stay un-persisted so the next run's
         # URL gate sees the same items as un-seen. Note: EventDedup commits
@@ -664,6 +671,7 @@ def main():
         # still drop items as semantic duplicates — but they won't be
         # silently lost to a stale sent_posts row.
         if core.send_tg(summary, title="WORLD INTEL BRIEF", chat_id=DIGEST_CHAT):
+            log_digest_run(all_intelligence_data, event_signals, summary)
             collectors.commit_seen()
             save_summary(summary)
             clear_pending_intel()
