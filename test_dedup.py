@@ -1094,6 +1094,17 @@ class TestRadarPrompt:
         assert "НЕ БОЛЬШЕ ОДНОГО 🔬 на выпуск" in VIBE_PROMPT
         assert "может идти ТОЛЬКО как 🔬" in VIBE_PROMPT
 
+    def test_prompt_allows_practical_coding_agent_harness_comparisons(self):
+        from main import VIBE_PROMPT
+
+        allow, deny = VIBE_PROMPT.split("ЗАПРЕТНЫЕ ВОРОТА —", 1)
+        assert "HARNESS КОДИНГ-АГЕНТОВ" in allow
+        assert "выбрать harness для конкретной модели или задачи" in allow
+        assert "Если с другой моделью результат меняется, укажи это" in allow
+        assert "Сравнения harness на готовых моделях в задачах разработки" in deny
+        assert "даже если результат получен на бенчмарке" in deny
+        assert "замеры «что даёт модель, а что обвязка»" not in deny
+
     def test_prompt_allows_why_line_and_dev_culture(self):
         """Лента была сухой: факт + ссылка без «зачем», а события дев-культуры
         (ушёл мейнтейнер, компания запретила AI-инструменты) резались как
