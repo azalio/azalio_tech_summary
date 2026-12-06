@@ -43,6 +43,44 @@ def test_rejects_changes_to_digest_contract(skill, bad):
         polish_digest(DRAFT, SOURCES, lambda *_: bad, skill)
 
 
+def test_retries_with_reviewer_feedback(skill, monkeypatch):
+    monkeypatch.setattr('digest_infostyle.time.monotonic', lambda: 10)
+    calls = []
+    feedback = '- [строка 1] Не приписывай авторам релиз.'
+    outputs = iter([EDITED, f'ВЕРДИКТ: FAIL\n{feedback}', EDITED, 'ВЕРДИКТ: PASS'])
+
+    def ask(prompt, deadline):
+        calls.append((prompt, deadline))
+        return next(outputs)
+
+    assert polish_digest(DRAFT, SOURCES, ask, skill) == EDITED
+    assert feedback in calls[2][0]
+    assert [deadline for _, deadline in calls] == [1810] * 4
+
+
+def test_final_refusal_has_single_line_reason(skill):
+    outputs = iter([EDITED, 'ВЕРДИКТ: FAIL\nПервая причина',
+                    EDITED, 'ВЕРДИКТ: FAIL\nПоследняя\x1b причина\nБез опоры'])
+    with pytest.raises(InfostyleError, match='Последняя причина Без опоры') as exc:
+        polish_digest(DRAFT, SOURCES, lambda *_: next(outputs), skill)
+    assert 'Первая' not in str(exc.value)
+    assert '\n' not in str(exc.value)
+
+
+def test_codex_editor_uses_remaining_budget(monkeypatch):
+    import core
+
+    monkeypatch.setattr(core.time, 'monotonic', lambda: 10)
+    monkeypatch.setattr(core, 'LLM_TIMEOUT', 240)
+    monkeypatch.setattr(core.shutil, 'which', lambda *_a, **_kw: '/bin/codex')
+    runner = Mock(return_value='Ответ')
+    monkeypatch.setattr(core.VibeCore, '_run_codex', runner)
+    editor = core.VibeCore.__new__(core.VibeCore)
+
+    assert editor.ask_codex_editor('prompt', 1810) == 'Ответ'
+    assert runner.call_args.args[-1] == 1800
+
+
 def test_reviewer_rejects_both_attempts(skill):
     outputs = iter([EDITED, 'FAIL: изменился смысл', EDITED, 'FAIL: изменился смысл'])
     with pytest.raises(InfostyleError, match='review'):
@@ -61,7 +99,7 @@ def test_missing_skill_and_timeout(skill):
 
 
 @pytest.mark.parametrize('outcome', ['approved', 'quiet', 'held'])
-def test_main_publication_gate(monkeypatch, tmp_path, outcome):
+def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome):
     import main
 
     core = Mock()
@@ -79,7 +117,7 @@ def test_main_publication_gate(monkeypatch, tmp_path, outcome):
     dedup.event_signals.return_value = []
     polish = Mock(return_value=EDITED)
     if outcome == 'held':
-        polish.side_effect = InfostyleError('review rejected the edit')
+        polish.side_effect = InfostyleError('review rejected the edit: Не указан автор')
     audit, pending, save = Mock(), Mock(), Mock()
     for name, value in {
         'VibeCore': lambda: core, 'Collectors': lambda *_a, **_kw: collectors,
@@ -105,6 +143,8 @@ def test_main_publication_gate(monkeypatch, tmp_path, outcome):
     else:
         core.send_tg.assert_called_once()
         assert core.send_tg.call_args.kwargs['title'] == 'DIGEST FAILURE'
+        assert '[INFOSTYLE] held: review rejected the edit: Не указан автор' in capsys.readouterr().out
+        assert 'Не указан автор' not in core.send_tg.call_args.args[0]
         pending.assert_called_once()
         collectors.commit_seen.assert_not_called()
         dedup.mark_reported.assert_not_called()
