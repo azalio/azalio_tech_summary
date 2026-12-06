@@ -43,6 +43,14 @@ def test_rejects_changes_to_digest_contract(skill, bad):
         polish_digest(DRAFT, SOURCES, lambda *_: bad, skill)
 
 
+def test_rejects_moving_link_between_bullet_and_note(skill):
+    link = '[Описание](https://example.org/details)'
+    draft = f'{DRAFT}\n↳ Подробности: {link}'
+    edited = f'{DRAFT} {link}\n↳ Подробности.'
+    with pytest.raises(InfostyleError, match='links'):
+        polish_digest(draft, SOURCES, lambda *_: edited, skill)
+
+
 def test_retries_with_reviewer_feedback(skill, monkeypatch):
     monkeypatch.setattr('digest_infostyle.time.monotonic', lambda: 10)
     calls = []
@@ -56,6 +64,62 @@ def test_retries_with_reviewer_feedback(skill, monkeypatch):
     assert polish_digest(DRAFT, SOURCES, ask, skill) == EDITED
     assert feedback in calls[2][0]
     assert [deadline for _, deadline in calls] == [1810] * 4
+
+
+BLOCKED = '• 🆕 Заявлен переход в 2027 году. [Источник](https://example.org/blocked)\n↳ Изменится срок.'
+LAST = '• 🆕 Вышел новый инструмент. [Проект](https://example.org/tool)'
+FULL = f'{DRAFT}\n\n{BLOCKED}\n{LAST}'
+PARTIAL = f'{DRAFT}\n\n{LAST}'
+FAIL_ITEM = 'ВЕРДИКТ: FAIL\nПУНКТЫ: 2\nИсточник не подтверждает срок.'
+
+
+def test_omits_blocked_item_and_reviews_survivors(skill, capsys):
+    seen = []
+    outputs = iter([FULL, FAIL_ITEM, FULL, FAIL_ITEM, 'ВЕРДИКТ: PASS'])
+
+    def ask(prompt, deadline):
+        seen.append((prompt, deadline))
+        return next(outputs)
+
+    assert polish_digest(FULL, SOURCES, ask, skill) == PARTIAL
+    assert len(seen) == 5 and len({deadline for _, deadline in seen}) == 1
+    assert BLOCKED not in seen[-1][0]
+    assert f'<черновик>\n{PARTIAL}\n</черновик>' in seen[-1][0]
+    assert f'<редактура>\n{PARTIAL}\n</редактура>' in seen[-1][0]
+    assert '[INFOSTYLE] partial approved; omitted items: 2' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('blockers', ['', '2, 2', '4', '1, 2, 3', '2 или 3', '2\nПУНКТЫ: 3'])
+def test_holds_when_no_valid_nonempty_subset(skill, blockers):
+    verdict = f'ВЕРДИКТ: FAIL\nПУНКТЫ: {blockers}\nПричина.'
+    outputs = iter([FULL, verdict, FULL, verdict])
+    with pytest.raises(InfostyleError, match='review'):
+        polish_digest(FULL, SOURCES, lambda *_: next(outputs), skill)
+
+
+def test_partial_requires_fresh_lint(skill, monkeypatch):
+    lint = Mock(side_effect=[FULL, FULL, InfostyleError('lint gate rejected the edit')])
+    monkeypatch.setattr('digest_infostyle._lint', lint)
+    ask = Mock(side_effect=[FULL, FAIL_ITEM, FULL, FAIL_ITEM])
+    with pytest.raises(InfostyleError, match='partial held.*lint gate'):
+        polish_digest(FULL, SOURCES, ask, skill)
+    assert lint.call_count == 3
+    assert lint.call_args.args[1:3] == (PARTIAL, PARTIAL)
+    assert ask.call_count == 4
+
+
+@pytest.mark.parametrize('final', [FAIL_ITEM, 'PASS', subprocess.TimeoutExpired('codex', 1)])
+def test_partial_requires_final_pass(skill, final):
+    outputs = iter([FULL, FAIL_ITEM, FULL, FAIL_ITEM, final])
+
+    def ask(*_):
+        result = next(outputs)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    with pytest.raises(InfostyleError, match='partial|timeout'):
+        polish_digest(FULL, SOURCES, ask, skill)
 
 
 def test_final_refusal_has_single_line_reason(skill):
@@ -98,8 +162,8 @@ def test_missing_skill_and_timeout(skill):
         polish_digest(DRAFT, SOURCES, timeout, skill)
 
 
-@pytest.mark.parametrize('outcome', ['approved', 'quiet', 'held'])
-def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome):
+@pytest.mark.parametrize('outcome', ['approved', 'partial', 'quiet', 'held'])
+def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome, skill):
     import main
 
     core = Mock()
@@ -116,7 +180,11 @@ def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome):
         ['checked', 'duplicates', 'passthrough', 'total_clusters', 'total_items', 'generic_anchors'], 0)
     dedup.event_signals.return_value = []
     polish = Mock(return_value=EDITED)
-    if outcome == 'held':
+    if outcome == 'partial':
+        core.ask_llm.return_value = FULL
+        core.ask_codex_editor.side_effect = [FULL, FAIL_ITEM, FULL, FAIL_ITEM, 'ВЕРДИКТ: PASS']
+        polish.side_effect = lambda draft, intelligence, ask: polish_digest(draft, intelligence, ask, skill)
+    elif outcome == 'held':
         polish.side_effect = InfostyleError('review rejected the edit: Не указан автор')
     audit, pending, save = Mock(), Mock(), Mock()
     for name, value in {
@@ -131,10 +199,14 @@ def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome):
     main.main()
 
     dedup.close.assert_called_once()
-    if outcome == 'approved':
-        core.send_tg.assert_called_once_with(EDITED, title='WORLD INTEL BRIEF', chat_id=main.DIGEST_CHAT)
-        save.assert_called_once_with(EDITED)
-        assert audit.call_args.args[-1] == EDITED
+    if outcome in ('approved', 'partial'):
+        expected = PARTIAL if outcome == 'partial' else EDITED
+        urls = ['https://aenix.io/demo', 'https://example.org/tool'] if outcome == 'partial' else ['https://aenix.io/demo']
+        core.send_tg.assert_called_once_with(expected, title='WORLD INTEL BRIEF', chat_id=main.DIGEST_CHAT)
+        save.assert_called_once_with(expected)
+        assert audit.call_args.args[-1] == expected
+        dedup.clusters_for_urls.assert_called_once_with(urls)
+        dedup.mark_reported.assert_called_once_with(dedup.clusters_for_urls.return_value)
         collectors.commit_seen.assert_called_once()
     elif outcome == 'quiet':
         polish.assert_not_called()
