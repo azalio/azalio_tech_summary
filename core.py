@@ -416,7 +416,7 @@ class VibeCore:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(cli, 0)
-        return _clean_llm_output(self._run_codex(cli, prompt, env, min(LLM_TIMEOUT, remaining)))
+        return _clean_llm_output(self._run_codex(cli, prompt, env, remaining))
 
     def _run_subprocess(self, argv, prompt, env, timeout, stdout):
         """Run argv with prompt on stdin; return (returncode, stdout_text, stderr_text).
