@@ -3,11 +3,69 @@ from unittest.mock import Mock
 
 import pytest
 
-from digest_infostyle import InfostyleError, polish_digest
+from digest_infostyle import InfostyleError, _source_index, polish_digest
 
 DRAFT = '• 🔬 Авторы показали прототип для Kubernetes. [Aenix](https://aenix.io/demo)'
 EDITED = '• 🔬 Авторы показали, как работает прототип Kubernetes. [Aenix](https://aenix.io/demo)'
-SOURCES = 'Context: Авторы показали прототип для Kubernetes.\nFull story: https://aenix.io/demo'
+SOURCES = '[Aenix] Авторы показали прототип для Kubernetes. - Link: https://aenix.io/demo'
+
+
+def test_telegram_source_includes_full_context_without_neighbors(skill):
+    url = 'https://t.me/example/123'
+    draft = f'• Полёт занял около двух минут. [Telegram]({url})'
+    sources = (
+        'TELEGRAM CHANNELS:\n\n'
+        '[@before] Previous candidate\nLink: https://t.me/example/1234\nContext: Earlier candidate\n\n'
+        f'[@example] Claude управляет дроном\n  (1472 views)\nLink: {url}\n'
+        'Context: Эксперимент\n\nПоиск картинки\n\nБез плана этажа\n\n'
+        'Перелёт занял около двух минут.\n\nШаг — 9 секунд, Claude думает 5,6 секунды.\n\n'
+        'Защита не подпускает дрон ближе 0,35 м.\n\n'
+        '[@after] Next candidate\nLink: https://t.me/example/125\nContext: Later candidate\n'
+    )
+    calls = []
+
+    def ask(prompt, _):
+        calls.append(prompt)
+        return draft if len(calls) == 1 else 'ВЕРДИКТ: PASS'
+
+    assert polish_digest(draft, sources, ask, skill) == draft
+    for prompt in calls:
+        evidence = prompt.split('<источники>\n', 1)[1].split('\n</источники>', 1)[0]
+        assert all(fact in evidence for fact in ('около двух минут', '9 секунд', '5,6 секунды', '0,35 м'))
+        assert 'Earlier candidate' not in evidence and 'Later candidate' not in evidence
+
+
+def test_indexes_pending_records_by_primary_link_only():
+    blob = (
+        'Link: https://example.org/orphan\nContext: cut pending record\n'
+        'X / TWITTER:\n\n[X @a] Post (via rss)\nLink: https://example.org/x\n'
+        'Context: See https://example.org/nested\n\n- nested bullet\n'
+        'REDDIT FEED:\n\n[r/demo] Reddit post\nLink: https://example.org/reddit\n'
+        'Context: Text\nTop comment (19 pts): Comment\n'
+        'GLOBAL NEWS:\n[Feed] Story - Link: https://example.org/rss\n'
+        '  Summary first line\nSummary continuation\n'
+        'OFFICIAL RELEASES:\n[Project] Release - Link: https://example.org/release\n  Release notes\n'
+        'GITHUB TRENDING (today, stars>=200):\n- [a/b] Repository - Link: https://example.org/repo\n'
+        '  README: documentation\n'
+        'CLAUDE PLATFORM RELEASES:\n- Release without a link\n'
+    )
+    index = _source_index(blob)
+    snippets = {url.rsplit('/', 1)[1]: next(iter(blocks)) for url, blocks in index.items()}
+    assert set(snippets) == {'x', 'reddit', 'rss', 'release', 'repo'}
+    for key, suffix in {'x': '- nested bullet', 'reddit': 'Comment', 'rss': 'Summary continuation',
+                        'release': 'Release notes', 'repo': 'README: documentation'}.items():
+        assert snippets[key].endswith(suffix)
+
+
+def test_reports_missing_and_ambiguous_sources(skill, capsys):
+    draft = DRAFT + '\n↳ [Детали](https://aenix.io/demo/absent)'
+    ask = Mock(side_effect=[draft, 'ВЕРДИКТ: PASS'])
+    intelligence = '\n'.join((SOURCES, SOURCES, SOURCES.replace('Авторы', 'Другие авторы')))
+    assert len(_source_index(intelligence)['https://aenix.io/demo']) == 2
+    assert polish_digest(draft, intelligence, ask, skill) == draft
+    assert 'matched=0 missing=1 ambiguous=1' in capsys.readouterr().out
+    for call in ask.call_args_list:
+        assert '<источники>\n\n</источники>' in call.args[0]
 
 
 @pytest.fixture
@@ -81,7 +139,10 @@ def test_omits_blocked_item_and_reviews_survivors(skill, capsys):
         seen.append((prompt, deadline))
         return next(outputs)
 
-    assert polish_digest(FULL, SOURCES, ask, skill) == PARTIAL
+    blocked_source = '- Заявлен переход. - Link: https://example.org/blocked'
+    assert polish_digest(FULL, f'{SOURCES}\n{blocked_source}', ask, skill) == PARTIAL
+    assert blocked_source in seen[3][0]
+    assert blocked_source not in seen[4][0]
     assert len(seen) == 5 and len({deadline for _, deadline in seen}) == 1
     assert BLOCKED not in seen[-1][0]
     assert f'<черновик>\n{PARTIAL}\n</черновик>' in seen[-1][0]
@@ -97,6 +158,35 @@ def test_holds_when_no_valid_nonempty_subset(skill, blockers):
         polish_digest(FULL, SOURCES, lambda *_: next(outputs), skill)
 
 
+def test_logs_why_last_item_cannot_be_omitted(skill, capsys):
+    fail = 'ВЕРДИКТ: FAIL\nПУНКТЫ: 1\nИсточник не подтверждает деталь.'
+    ask = Mock(side_effect=[DRAFT, fail, DRAFT, fail])
+    with pytest.raises(InfostyleError, match='review rejected'):
+        polish_digest(DRAFT, SOURCES, ask, skill)
+    log = capsys.readouterr().out
+    for attempt in (1, 2):
+        assert f'phase=full attempt={attempt} stage=review result=fail scope=all_items blocked=1 items=1' in log
+    assert 'phase=partial attempt=2 stage=selection result=skipped reason=all_items items=1' in log
+    assert 'https://' not in log and 'Источник не подтверждает' not in log
+    assert ask.call_count == 4
+
+
+def test_logs_lint_and_contract_failures(skill, capsys):
+    result = ('{"passed": false, "score": 81, "findings": '
+              '[{"rule": "R2", "line": 3, "text": "not for logs"}]}')
+    (skill / 'scripts/slopcheck.py').write_text(f'print({result!r})')
+    with pytest.raises(InfostyleError, match='lint gate'):
+        polish_digest(DRAFT, SOURCES, lambda *_: EDITED, skill)
+    log = capsys.readouterr().out
+    assert 'attempt=2 stage=lint result=rejected' in log and 'score=81 findings=R2:3' in log
+    assert 'not for logs' not in log
+
+    (skill / 'scripts/slopcheck.py').write_text('print(\'{"passed": true, "measurements": {}}\')')
+    with pytest.raises(InfostyleError, match='fields=1:tag,1:links'):
+        polish_digest(DRAFT, SOURCES, lambda *_: EDITED.replace('🔬', '🆕').replace('aenix.io', 'example.com'), skill)
+    assert 'attempt=2 stage=contract result=rejected' in capsys.readouterr().out
+
+
 def test_partial_requires_fresh_lint(skill, monkeypatch):
     lint = Mock(side_effect=[FULL, FULL, InfostyleError('lint gate rejected the edit')])
     monkeypatch.setattr('digest_infostyle._lint', lint)
@@ -108,8 +198,9 @@ def test_partial_requires_fresh_lint(skill, monkeypatch):
     assert ask.call_count == 4
 
 
-@pytest.mark.parametrize('final', [FAIL_ITEM, 'PASS', subprocess.TimeoutExpired('codex', 1)])
-def test_partial_requires_final_pass(skill, final):
+@pytest.mark.parametrize(('final', 'result'), [(FAIL_ITEM, 'fail'), ('PASS', 'invalid_verdict'),
+                                               (None, 'empty'), (subprocess.TimeoutExpired('codex', 1), 'timeout')])
+def test_partial_requires_final_pass(skill, final, result, capsys):
     outputs = iter([FULL, FAIL_ITEM, FULL, FAIL_ITEM, final])
 
     def ask(*_):
@@ -120,6 +211,13 @@ def test_partial_requires_final_pass(skill, final):
 
     with pytest.raises(InfostyleError, match='partial|timeout'):
         polish_digest(FULL, SOURCES, ask, skill)
+    assert f'phase=partial attempt=2 stage=review result={result}' in capsys.readouterr().out
+
+
+def test_editor_empty_response_has_stage(skill, capsys):
+    with pytest.raises(InfostyleError, match='editor returned no text'):
+        polish_digest(DRAFT, SOURCES, lambda *_: ' ', skill)
+    assert 'phase=full attempt=1 stage=editor result=empty' in capsys.readouterr().out
 
 
 def test_final_refusal_has_single_line_reason(skill):
