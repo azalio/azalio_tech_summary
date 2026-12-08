@@ -1043,6 +1043,17 @@ class TestRadarPrompt:
         assert "теоретический результат не означает практический взлом" in rule
         assert rule.index("Начни с главного изменения для читателя") < rule.index("Механизм,")
 
+    def test_prompt_puts_primary_benefit_before_bonus(self):
+        from main import VIBE_PROMPT
+
+        lead = next(line for line in VIBE_PROMPT.splitlines() if line.startswith("• ГЛАВНОЕ И БОНУС:"))
+        assert "бесплатная облачная машина без общего лимита на время работы CPU" in lead
+        assert (lead.index("бесплатная облачная машина")
+                < lead.index("отдельные сессии могут завершаться")
+                < lead.index("36 часов на NVIDIA A10"))
+        final_check = VIBE_PROMPT.split("ПЕРЕД ВЫВОДОМ —", 1)[1]
+        assert "основная возможность стоит перед бонусом" in final_check
+
     def test_prompt_filters_routine_paid_platform_updates(self):
         from main import VIBE_PROMPT
 
