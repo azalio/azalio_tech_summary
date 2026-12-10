@@ -263,6 +263,36 @@ def test_esa_science_filters_mixed_feed_before_dedup(monkeypatch):
     assert [call.args[0] for call in mark_seen.call_args_list] == [nasa, science]
 
 
+def test_fusion_source_preserves_measurement_after_science_budget_is_full(monkeypatch):
+    collector = object.__new__(Collectors)
+    fresh = format_datetime(datetime.now(timezone.utc))
+    seen = set()
+    monkeypatch.setattr(collector, "_is_seen", seen.__contains__)
+    monkeypatch.setattr(collector, "_mark_seen", lambda url, _: seen.add(url))
+    monkeypatch.setattr(collector, "_is_semantic_dup", Mock(return_value=False))
+    monkeypatch.setattr(collector, "_add_candidate", Mock())
+    link = "https://energysingularity.cn/en/news/hh70"
+
+    def fetch(url, **kwargs):
+        def item(key, date, body=""):
+            return (f"<item><title>Experimental result: {key}</title><link>{key}</link>"
+                    f"<pubDate>{date}</pubDate><description>Read more</description>{body}</item>")
+        if url == "https://energysingularity.cn/en/news/index.php/feed/":
+            items = item(link + "-old", "Fri, 01 Jan 2021 00:00:00 GMT") + item(
+                link, fresh, "<content:encoded><![CDATA[<p>11,339&nbsp;seconds at 0.9 keV</p>]]></content:encoded>")
+        else:
+            items = "".join(item(f"{url}#{i}", fresh) for i in range(5))
+        return Mock(content=(f'<rss xmlns:content="http://purl.org/rss/1.0/modules/content/">'
+                             f'<channel>{items}</channel></rss>').encode())
+
+    monkeypatch.setattr("collectors.requests.get", fetch)
+    result = collector.collect_science()
+    assert result.split("ARXIV ASTROPHYSICS:")[0].count(" - Link: ") >= 20
+    assert f"Link: {link}\n" in result and "11,339 seconds at 0.9 keV" in result
+    assert link + "-old" not in seen
+    assert link not in collector.collect_science()
+
+
 def _rss_response(entries):
     pub = format_datetime(datetime.now(timezone.utc))
     items = "".join(

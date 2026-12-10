@@ -318,7 +318,7 @@ class Collectors:
         return data
 
     def _fetch_rss(self, feeds, source_label, max_per_feed=5, max_total=20, max_age_days=7,
-                   link_filters=None):
+                   link_filters=None, use_entry_content=False):
         """Generic RSS fetcher with URL + semantic dedup. Skips entries older than max_age_days."""
         import time as _time
         content = f"{source_label}:\n"
@@ -361,6 +361,12 @@ class Collectors:
                     if len(title) < 15:
                         continue
                     summary = str(entry.get("summary") or "")[:300].strip()
+                    if use_entry_content:
+                        from bs4 import BeautifulSoup
+                        body = next((part.get("value") for part in entry.get("content", [])
+                                     if part.get("value")), summary)
+                        text = BeautifulSoup(body, "html.parser").get_text(" ", strip=True)
+                        summary = " ".join(text.split())[:CONTEXT_CHARS]
                     if self._is_semantic_dup(title, f"{source_label}:{name}", link, summary):
                         continue
                     line = f"[{name}] {title} - Link: {link}\n"
@@ -1302,9 +1308,11 @@ class Collectors:
         content = self._fetch_rss(feeds, "SCIENCE & SPACE", max_per_feed=5, max_total=20,
                                   link_filters={"ESA Science": esa_science})
         papers = self._fetch_rss(astro_papers, "ARXIV ASTROPHYSICS", max_per_feed=8, max_total=8)
-        if papers and content:
-            return content + "\n" + papers
-        return content or papers or ""
+        fusion = self._fetch_rss(
+            {"Energy Singularity": "https://energysingularity.cn/en/news/index.php/feed/"},
+            "FUSION EXPERIMENTS", max_per_feed=2, max_total=2, use_entry_content=True,
+        )
+        return "\n".join(section for section in (content, papers, fusion) if section)
 
     def collect_habr(self):
         """Habr top daily articles with score >= 100."""
