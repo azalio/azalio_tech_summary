@@ -463,7 +463,8 @@ class TestGenericAnchors:
         """Подменяет E5: первый текст → e1, каждый следующий → вектор с заданным
         косинусом к e1 (серая зона), чтобы решал только якорный гейт."""
         from dedup import EMBEDDING_DIM
-        e1 = np.zeros(EMBEDDING_DIM, dtype=np.float32); e1[0] = 1.0
+        e1 = np.zeros(EMBEDDING_DIM, dtype=np.float32)
+        e1[0] = 1.0
         calls = []
 
         def enc(text):
@@ -472,7 +473,8 @@ class TestGenericAnchors:
                 return e1
             # Каждому следующему тексту — своя ортогональная компонента, иначе
             # два одинаковых вектора сдвинут центроид и дадут авто-матч ≥ 0.92.
-            ek = np.zeros(EMBEDDING_DIM, dtype=np.float32); ek[len(calls)] = 1.0
+            ek = np.zeros(EMBEDDING_DIM, dtype=np.float32)
+            ek[len(calls)] = 1.0
             return (cosine * e1 + math.sqrt(1 - cosine ** 2) * ek).astype(np.float32)
 
         dedup._encode = enc
@@ -1305,9 +1307,12 @@ class TestLlmProviderPriority:
             lambda cli, path=None: "/usr/bin/codex" if cli == "codex" else None,
         )
         c._run_codex = lambda resolved, prompt, env, timeout: calls.append("codex")
-        c._run_ollama = lambda prompt, timeout: (
-            calls.append("ollama") or "• Final digest"
-        )
+
+        def run_ollama(prompt, timeout):
+            calls.append("ollama")
+            return "• Final digest"
+
+        c._run_ollama = run_ollama
 
         assert c.ask_llm("prompt") == "• Final digest"
         assert calls == ["codex", "ollama"]
@@ -1446,10 +1451,9 @@ class TestPendingIntel:
     def test_save_preserves_original_timestamp(self, tmp_path):
         """On repeated failures, the first-failure timestamp is kept so the
         24h expiry clock starts from the first outage, not the latest."""
-        from main import save_pending_intel, load_pending_intel
+        from main import save_pending_intel
         path = str(tmp_path / "pending.txt")
         save_pending_intel("first", path=path)
-        _, _, rest1 = open(path).read().partition("\n")
         ts1 = open(path).readline().strip()
 
         save_pending_intel("second", path=path)
@@ -1477,7 +1481,7 @@ class TestPendingIntel:
 
         # Run 3: load pending, add fresh, succeed → clear
         pending = load_pending_intel(path=path)
-        final = pending + "\n\n" + "HABR:\ntitle3"
+        assert pending == combined
         clear_pending_intel(path=path)
         assert load_pending_intel(path=path) == ""
 

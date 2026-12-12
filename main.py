@@ -3,27 +3,28 @@ import os
 import re
 import sys
 import json
+import logging
 from datetime import datetime, timezone
 
 # Add current dir to path
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from dotenv import load_dotenv
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
-
-from core import VibeCore
 from collectors import Collectors
 from dedup import EventDedup
 from digest_infostyle import InfostyleError, polish_digest
-import logging
+import ranking
+import health
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+from core import VibeCore  # noqa: E402 - core reads the proxy and provider settings at import time
+
 # Решения дедупа (DUPLICATE / LEXICAL DUPLICATE с emb, overlap и кластером) —
 # в main.log. Без этого ложные слияния невидимы: магнит-кластеры нашли только
 # воспроизведением на копии базы. Остальные библиотеки — не громче WARNING.
 logging.basicConfig(level=logging.WARNING, stream=sys.stdout,
                     format="%(levelname)s %(name)s: %(message)s")
 logging.getLogger("dedup").setLevel(logging.INFO)
-import ranking
-import health
 
 VIBE_PROMPT = """Ты — high-signal радар канала @azalio_tech_summary для azalio: DevOps/SRE, платформенная инженерия, Kubernetes, надёжные AI-агенты, AI/ML в проде.
 Работа радара — не пересказывать ленту, а ловить единичные сигналы, ради которых стоит оторваться от дел. Пустой выпуск лучше выпуска с наполнителем.
@@ -483,61 +484,88 @@ def main():
 
     # Existing sources
     reddit = collectors.collect_reddit()
-    if reddit: all_intelligence_data += "\n" + reddit
+    if reddit:
+        all_intelligence_data += "\n" + reddit
     telegram = collectors.collect_telegram()
-    if telegram: all_intelligence_data += "\n" + telegram
+    if telegram:
+        all_intelligence_data += "\n" + telegram
     x_news = collectors.collect_x()
-    if x_news: all_intelligence_data += "\n" + x_news
+    if x_news:
+        all_intelligence_data += "\n" + x_news
     market = collectors.collect_market_news()
-    if market: all_intelligence_data += "\n" + market
+    if market:
+        all_intelligence_data += "\n" + market
     ru_news = collectors.collect_ru_news()
-    if ru_news: all_intelligence_data += "\n" + ru_news
+    if ru_news:
+        all_intelligence_data += "\n" + ru_news
 
     # New sources
     hn = collectors.collect_hackernews()
-    if hn: all_intelligence_data += "\n" + hn
+    if hn:
+        all_intelligence_data += "\n" + hn
     global_news = collectors.collect_global_news()
-    if global_news: all_intelligence_data += "\n" + global_news
+    if global_news:
+        all_intelligence_data += "\n" + global_news
     china_news = collectors.collect_china_news()
-    if china_news: all_intelligence_data += "\n" + china_news
+    if china_news:
+        all_intelligence_data += "\n" + china_news
     china_tech = collectors.collect_china_tech()
-    if china_tech: all_intelligence_data += "\n" + china_tech
+    if china_tech:
+        all_intelligence_data += "\n" + china_tech
     watcha = collectors.collect_watcha()
-    if watcha: all_intelligence_data += "\n" + watcha
+    if watcha:
+        all_intelligence_data += "\n" + watcha
     tc260 = collectors.collect_tc260()
-    if tc260: all_intelligence_data += "\n" + tc260
+    if tc260:
+        all_intelligence_data += "\n" + tc260
     arxiv = collectors.collect_arxiv()
-    if arxiv: all_intelligence_data += "\n" + arxiv
+    if arxiv:
+        all_intelligence_data += "\n" + arxiv
     zenodo = collectors.collect_zenodo()
-    if zenodo: all_intelligence_data += "\n" + zenodo
+    if zenodo:
+        all_intelligence_data += "\n" + zenodo
     tech = collectors.collect_tech_news()
-    if tech: all_intelligence_data += "\n" + tech
+    if tech:
+        all_intelligence_data += "\n" + tech
     gnews = collectors.collect_google_news()
-    if gnews: all_intelligence_data += "\n" + gnews
+    if gnews:
+        all_intelligence_data += "\n" + gnews
     science = collectors.collect_science()
-    if science: all_intelligence_data += "\n" + science
+    if science:
+        all_intelligence_data += "\n" + science
     infra = collectors.collect_infra_news()
-    if infra: all_intelligence_data += "\n" + infra
+    if infra:
+        all_intelligence_data += "\n" + infra
     tailscale = collectors.collect_tailscale()
-    if tailscale: all_intelligence_data += "\n" + tailscale
+    if tailscale:
+        all_intelligence_data += "\n" + tailscale
     official_releases = collectors.collect_official_releases()
-    if official_releases: all_intelligence_data += "\n" + official_releases
+    if official_releases:
+        all_intelligence_data += "\n" + official_releases
     ai_labs = collectors.collect_ai_labs()
-    if ai_labs: all_intelligence_data += "\n" + ai_labs
+    if ai_labs:
+        all_intelligence_data += "\n" + ai_labs
     eng_curated = collectors.collect_eng_curated()
-    if eng_curated: all_intelligence_data += "\n" + eng_curated
+    if eng_curated:
+        all_intelligence_data += "\n" + eng_curated
     newsapi = collectors.collect_newsapi()
-    if newsapi: all_intelligence_data += "\n" + newsapi
+    if newsapi:
+        all_intelligence_data += "\n" + newsapi
     finnhub = collectors.collect_finnhub()
-    if finnhub: all_intelligence_data += "\n" + finnhub
+    if finnhub:
+        all_intelligence_data += "\n" + finnhub
     hf_papers = collectors.collect_hf_papers()
-    if hf_papers: all_intelligence_data += "\n" + hf_papers
+    if hf_papers:
+        all_intelligence_data += "\n" + hf_papers
     habr = collectors.collect_habr()
-    if habr: all_intelligence_data += "\n" + habr
+    if habr:
+        all_intelligence_data += "\n" + habr
     claude_rel = collectors.collect_claude_releases()
-    if claude_rel: all_intelligence_data += "\n" + claude_rel
+    if claude_rel:
+        all_intelligence_data += "\n" + claude_rel
     gh_trending = collectors.collect_github_trending()
-    if gh_trending: all_intelligence_data += "\n" + gh_trending
+    if gh_trending:
+        all_intelligence_data += "\n" + gh_trending
 
     # Log dedup stats
     stats = dedup.stats()
