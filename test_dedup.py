@@ -1169,6 +1169,16 @@ class TestRadarPrompt:
         assert "Новая ссылка, другой источник или другой язык на ту же историю — не новый факт" in VIBE_PROMPT
         assert "Факты пункта берутся ТОЛЬКО из кандидата по этой ссылке" in VIBE_PROMPT
 
+    def test_release_updates_need_a_material_change(self):
+        from main import VIBE_PROMPT
+
+        rules = VIBE_PROMPT.split("ДЕДУПЛИКАЦИЯ:", 1)[1].split("МЕТКИ", 1)[0]
+        assert "Один релиз — максимум один пункт за выпуск" in rules
+        assert "ещё один балл в бенчмарке" in rules and "прежняя цена" in rules
+        assert "выбор режима" in rules and "открыли доступ" in rules
+        assert "не повторяй анонс" in rules
+        assert "Появились новые факты по старой теме — включай" not in VIBE_PROMPT
+
     def test_prompt_no_news_sentinel_matches_main(self):
         """Строка-пустышка в промпте обязана совпадать с маркером, по которому
         main.py гасит постинг, иначе тихий час уедет в канал как текст."""

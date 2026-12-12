@@ -93,6 +93,42 @@ def test_approved_edit(skill):
     assert SOURCES in calls[0][0] and SOURCES in calls[1][0]
 
 
+@pytest.mark.parametrize('lead', ['OpenAI выпустила **GPT-6.3 Astra**.', 'Вышла **GPT-6.3 Astra**.'])
+def test_update_cannot_regain_release_during_edit(skill, lead, capsys):
+    link = '[Канал](https://t.me/example/2557)'
+    update = f'• ⬆️ У **GPT-6.3 Astra** режим Persistent втрое дороже Max. {link}'
+    repeated = f'• ⬆️ {lead} Режим Persistent втрое дороже Max. {link}'
+    source = f'[@example] {lead}\nLink: https://t.me/example/2557\nContext: {repeated}'
+    sources = f'{SOURCES}\n\n{source}'
+    history = '[11.12 19:29] 🆕 OpenAI открыла доступ к GPT-6.3 Astra. [Анонс](https://example.org/old)'
+    ask = Mock(side_effect=[f'{repeated}\n\n{EDITED}', 'ВЕРДИКТ: PASS'])
+    result = polish_digest(f'{update}\n\n{DRAFT}', sources, ask, skill, recent_published=history)
+    assert result == f'{update}\n\n{EDITED}'
+    assert f'<редактура>\n{result}\n</редактура>' in ask.call_args.args[0]
+    for call in ask.call_args_list:
+        prompt = call.args[0]
+        assert f'<опубликовано_за_72ч>\n{history}\n</опубликовано_за_72ч>' in prompt
+        evidence = prompt.split('<источники>\n')[1].split('</источники>')[0]
+        assert source in evidence and history not in evidence
+    assert 'restored' in capsys.readouterr().out
+
+
+def test_allows_new_release_and_style_edits_to_updates(skill):
+    draft = '• 🆕 Вышел инструмент. [X](https://example.org/x)\n\n' + DRAFT.replace('🔬', '⬆️')
+    edited = '• 🆕 Команда выпустила инструмент. [X](https://example.org/x)\n\n' + EDITED.replace('🔬', '⬆️')
+    ask = Mock(side_effect=[edited, 'ВЕРДИКТ: PASS'])
+    assert polish_digest(draft, SOURCES, ask, skill) == edited
+
+
+def test_restoring_update_cannot_hide_a_changed_link(skill):
+    draft = DRAFT.replace('🔬', '⬆️')
+    edited = draft.replace('показали', 'выпустили').replace('aenix.io', 'example.com')
+    ask = Mock(return_value=edited)
+    with pytest.raises(InfostyleError, match='links'):
+        polish_digest(draft, SOURCES, ask, skill)
+    assert ask.call_count == 2
+
+
 @pytest.mark.parametrize('bad', [EDITED.replace('aenix.io', 'example.com'),
                                  EDITED.replace('🔬', '🆕'), 'Нет новостей',
                                  EDITED.replace('прототип', '7 версий прототипа')])
@@ -281,21 +317,30 @@ def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome, skill):
     if outcome == 'partial':
         core.ask_llm.return_value = FULL
         core.ask_codex_editor.side_effect = [FULL, FAIL_ITEM, FULL, FAIL_ITEM, 'ВЕРДИКТ: PASS']
-        polish.side_effect = lambda draft, intelligence, ask: polish_digest(draft, intelligence, ask, skill)
+        polish.side_effect = lambda draft, intelligence, ask, **kw: polish_digest(draft, intelligence, ask, skill, **kw)
     elif outcome == 'held':
         polish.side_effect = InfostyleError('review rejected the edit: Не указан автор')
     audit, pending, save = Mock(), Mock(), Mock()
+    history = Mock(return_value='[11.12 19:29] 🆕 Вышла Astra. [Анонс](https://example.org/old)')
     for name, value in {
         'VibeCore': lambda: core, 'Collectors': lambda *_a, **_kw: collectors,
         'EventDedup': lambda **_kw: dedup, 'polish_digest': polish,
         'WORKSPACE': str(tmp_path), 'SOURCE_HEALTH_PATH': tmp_path / 'health.json',
         'load_pending_intel': lambda: '', 'load_last_summary': lambda: '',
-        'load_recent_published': lambda: '', 'clear_pending_intel': Mock(),
+        'load_recent_published': history, 'clear_pending_intel': Mock(),
         'log_digest_run': audit, 'save_pending_intel': pending, 'save_summary': save,
     }.items():
         monkeypatch.setattr(main, name, value)
     main.main()
 
+    history.assert_called_once_with()
+    assert history.return_value in core.ask_llm.call_args.args[0]
+    if outcome != 'quiet':
+        assert polish.call_args.kwargs['recent_published'] == history.return_value
+    if outcome == 'partial':
+        assert len(core.ask_codex_editor.call_args_list) == 5
+        for call in core.ask_codex_editor.call_args_list:
+            assert history.return_value in call.args[0]
     dedup.close.assert_called_once()
     if outcome in ('approved', 'partial'):
         expected = PARTIAL if outcome == 'partial' else EDITED
