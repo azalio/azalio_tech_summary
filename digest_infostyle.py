@@ -66,6 +66,7 @@ def _blocked_items(details, count):
 # These are collector record and section headers, not Markdown in Context fields.
 SOCIAL_HEADER = re.compile(r'\[(?:@|r/|X )[^\]]+\] ')
 SOCIAL_METRICS = re.compile(r'  \([^()]*\)')
+TELEGRAM_METRICS = re.compile(r'  \(\d+ (?:views|reactions|forwards)(?:, \d+ (?:views|reactions|forwards))*\)')
 SOCIAL_LINK = re.compile(r'Link: (https?://\S+)\s*')
 INLINE_LINK = re.compile(r'(?:\[[^\]]+\] |- ).+ - Link: (https?://\S+)\s*')
 SECTION = re.compile(
@@ -84,6 +85,17 @@ def _source_index(intelligence):
     index: dict[str, dict[str, None]] = {}
     start = 0
     url = None
+    section = ''
+
+    def store(end):
+        if url is None:
+            return
+        record = lines[start:end]
+        if (record[0].startswith('[@') and len(record) >= 3
+                and TELEGRAM_METRICS.fullmatch(record[1]) and SOCIAL_LINK.fullmatch(record[2])):
+            del record[1]
+        index.setdefault(url, {})[section + '\n'.join(record).rstrip()] = None
+
     for i, line in enumerate(lines):
         boundary = SECTION.fullmatch(line)
         link = INLINE_LINK.fullmatch(line)
@@ -94,11 +106,11 @@ def _source_index(intelligence):
             if j < len(lines):
                 link = SOCIAL_LINK.fullmatch(lines[j]) or link
         if boundary or link:
-            if url is not None:
-                index.setdefault(url, {})['\n'.join(lines[start:i]).rstrip()] = None
+            store(i)
+            if boundary:
+                section = line.rstrip() + '\n'
             start, url = i, link[1] if link else None
-    if url is not None:
-        index.setdefault(url, {})['\n'.join(lines[start:]).rstrip()] = None
+    store(len(lines))
     return index
 
 
@@ -289,7 +301,6 @@ def polish_digest(draft, intelligence, ask, skill=SKILL_DIR, timeout=30 * 60, *,
                 continue
 
             scope, omitted = _blocked_items(details, len(contract))
-            numbers = ', '.join(map(str, omitted))
             diagnostic('fail', f'scope={scope} blocked={",".join(map(str, omitted)) or "none"} '
                                f'items={len(contract)}')
             clean = ''.join(c for c in details if c.isprintable() or c.isspace())
@@ -302,27 +313,41 @@ def polish_digest(draft, intelligence, ask, skill=SKILL_DIR, timeout=30 * 60, *,
                 diagnostic('skipped', f'reason={scope} items={len(contract)}')
                 break
 
-            diagnostic('started', f'omitted={len(omitted)} remaining={len(contract) - len(omitted)}')
-            partial_draft = _without_items(draft, omitted)
-            partial_contract = _contract(partial_draft)
-            try:
-                stage = 'lint'
-                partial = _lint(skill, partial_draft, _without_items(edited, omitted), deadline)
-                stage = 'contract'
-                _check_contract(partial, partial_contract)
-            except InfostyleError as exc:
-                if str(exc) == 'timeout':
-                    raise
-                diagnostic('rejected', f'reason={exc}')
-                raise InfostyleError(f'partial held; omitted items: {numbers}; {exc}') from exc
-            stage = 'review'
-            status, _ = review(review_data(partial_draft, partial_contract), partial)
-            result = verdict_result(status)
-            diagnostic(result)
-            if result != 'pass':
-                raise InfostyleError(f'partial held; omitted items: {numbers}; review={result}')
-            print(f'[INFOSTYLE] partial approved; omitted items: {numbers}')
-            return partial
+            remaining = list(range(1, len(contract) + 1))
+            removed: set[int] = set()
+            while True:
+                stage = 'selection'
+                removed.update(remaining[n - 1] for n in omitted)
+                remaining = [n for n in remaining if n not in removed]
+                numbers = ', '.join(map(str, sorted(removed)))
+                diagnostic('started', f'omitted={len(removed)} remaining={len(remaining)}')
+                partial_draft = _without_items(draft, removed)
+                partial_contract = _contract(partial_draft)
+                try:
+                    stage = 'lint'
+                    partial = _lint(skill, partial_draft, _without_items(edited, removed), deadline)
+                    stage = 'contract'
+                    _check_contract(partial, partial_contract)
+                except InfostyleError as exc:
+                    if str(exc) == 'timeout':
+                        raise
+                    diagnostic('rejected', f'reason={exc}')
+                    raise InfostyleError(f'partial held; omitted items: {numbers}; {exc}') from exc
+                stage = 'review'
+                status, details = review(review_data(partial_draft, partial_contract), partial)
+                result = verdict_result(status)
+                if result == 'pass':
+                    diagnostic(result)
+                    print(f'[INFOSTYLE] partial approved; omitted items: {numbers}')
+                    return partial
+                if result != 'fail':
+                    diagnostic(result)
+                    raise InfostyleError(f'partial held; omitted items: {numbers}; review={result}')
+                scope, omitted = _blocked_items(details, len(remaining))
+                diagnostic('fail', f'scope={scope} blocked={",".join(map(str, omitted)) or "none"} '
+                                   f'items={len(remaining)}')
+                if scope != 'subset':
+                    raise InfostyleError(f'partial held; omitted items: {numbers}; review=fail scope={scope}')
     except subprocess.TimeoutExpired as exc:
         diagnostic('timeout')
         raise InfostyleError('timeout') from exc

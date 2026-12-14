@@ -68,6 +68,36 @@ def test_reports_missing_and_ambiguous_sources(skill, capsys):
         assert '<источники>\n\n</источники>' in call.args[0]
 
 
+def test_telegram_counters_do_not_make_a_retried_post_ambiguous():
+    url = 'https://t.me/example/44'
+    post = f'[@example] News\n  (3 views)\nLink: {url}\nContext: Release\n  (3 views)\n'
+    retry = post.replace('3 views', '9 views, 2 reactions, 1 forwards', 1)
+    no_metrics = post.replace('  (3 views)\n', '', 1)
+    pending = 'TELEGRAM CHANNELS:\n\n' + post
+    fresh = 'TELEGRAM CHANNELS:\n\n' + retry + '\n' + no_metrics
+    blocks = _source_index(pending + '\n' + fresh)[url]
+    assert len(blocks) == 1
+    assert next(iter(blocks)).endswith('Context: Release\n  (3 views)')
+    for changed in (retry.replace('Release', 'Preview'), retry.replace('News', 'Update'),
+                    retry.replace('  (3 views)', '  (10 views)')):
+        assert len(_source_index(pending + '\n' + changed)[url]) == 2
+
+
+def test_section_identifies_the_feed_without_other_stories(skill):
+    url = 'https://status.example.org'
+    draft = f'• Сервис недоступен, по сообщению на Hacker News. [Статус]({url})'
+    intel = ('HACKER NEWS (front page):\n- Before - Link: https://example.org/a\n'
+             f'- Still down (115 pts) - Link: {url}\n'
+             'HABR:\n- After (8 pts) - Link: https://example.org/b')
+    ask = Mock(side_effect=[draft, 'ВЕРДИКТ: PASS'])
+    assert polish_digest(draft, intel, ask, skill) == draft
+    for call in ask.call_args_list:
+        evidence = call.args[0].split('<источники>\n')[1].split('</источники>')[0]
+        assert 'HACKER NEWS (front page):' in evidence and 'Still down' in evidence
+        assert 'Before' not in evidence and 'After' not in evidence
+    assert 'HACKER NEWS' not in next(iter(_source_index(intel)['https://example.org/b']))
+
+
 @pytest.fixture
 def skill(tmp_path):
     for name in ('SKILL.md', 'references/composition.md', 'references/humanizer.md',
@@ -234,7 +264,7 @@ def test_partial_requires_fresh_lint(skill, monkeypatch):
     assert ask.call_count == 4
 
 
-@pytest.mark.parametrize(('final', 'result'), [(FAIL_ITEM, 'fail'), ('PASS', 'invalid_verdict'),
+@pytest.mark.parametrize(('final', 'result'), [('ВЕРДИКТ: FAIL\nОшибка выпуска', 'fail'), ('PASS', 'invalid_verdict'),
                                                (None, 'empty'), (subprocess.TimeoutExpired('codex', 1), 'timeout')])
 def test_partial_requires_final_pass(skill, final, result, capsys):
     outputs = iter([FULL, FAIL_ITEM, FULL, FAIL_ITEM, final])
@@ -248,6 +278,40 @@ def test_partial_requires_final_pass(skill, final, result, capsys):
     with pytest.raises(InfostyleError, match='partial|timeout'):
         polish_digest(FULL, SOURCES, ask, skill)
     assert f'phase=partial attempt=2 stage=review result={result}' in capsys.readouterr().out
+
+
+def test_new_blockers_use_current_numbering_and_need_fresh_pass(skill, capsys, monkeypatch):
+    import digest_infostyle
+    lint = Mock(wraps=digest_infostyle._lint)
+    monkeypatch.setattr(digest_infostyle, '_lint', lint)
+    edited = FULL.replace(DRAFT, EDITED)
+    ask = Mock(side_effect=[edited, FAIL_ITEM, edited, FAIL_ITEM, FAIL_ITEM, 'ВЕРДИКТ: PASS'])
+    intel = SOURCES + '\n- Last - Link: https://example.org/tool'
+    assert polish_digest(FULL, intel, ask, skill, recent_published='history') == EDITED
+    assert lint.call_count == 4 and lint.call_args.args[1:3] == (DRAFT, EDITED)
+    assert len({call.args[1] for call in ask.call_args_list}) == 1
+    prompt = ask.call_args.args[0]
+    assert 'history' in prompt and SOURCES in prompt and 'example.org/tool' not in prompt
+    assert f'<черновик>\n{DRAFT}\n</черновик>' in prompt
+    assert f'<редактура>\n{EDITED}\n</редактура>' in prompt
+    assert 'partial approved; omitted items: 2, 3' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('bad', ['3', '1, 2', '1, 1', '1 или 2', '1\nПУНКТЫ: 2'])
+def test_partial_rejects_unclear_or_exhausted_selection(skill, bad):
+    ask = Mock(side_effect=[FULL, FAIL_ITEM, FULL, FAIL_ITEM, 'ВЕРДИКТ: FAIL\nПУНКТЫ: ' + bad])
+    with pytest.raises(InfostyleError, match='partial held'):
+        polish_digest(FULL, SOURCES, ask, skill)
+    assert ask.call_count == 5
+
+
+def test_last_survivor_must_pass_review(skill):
+    fail_first = 'ВЕРДИКТ: FAIL\nПУНКТЫ: 1'
+    ask = Mock(side_effect=[FULL, FAIL_ITEM, FULL, FAIL_ITEM, fail_first, fail_first])
+    with pytest.raises(InfostyleError, match='partial held'):
+        polish_digest(FULL, SOURCES, ask, skill)
+    assert ask.call_count == 6
+    assert f'<редактура>\n{LAST}\n</редактура>' in ask.call_args.args[0]
 
 
 def test_editor_empty_response_has_stage(skill, capsys):
@@ -296,7 +360,7 @@ def test_missing_skill_and_timeout(skill):
         polish_digest(DRAFT, SOURCES, timeout, skill)
 
 
-@pytest.mark.parametrize('outcome', ['approved', 'partial', 'quiet', 'held'])
+@pytest.mark.parametrize('outcome', ['approved', 'partial', 'reduced_twice', 'quiet', 'held'])
 def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome, skill):
     import main
 
@@ -314,9 +378,14 @@ def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome, skill):
         ['checked', 'duplicates', 'passthrough', 'total_clusters', 'total_items', 'generic_anchors'], 0)
     dedup.event_signals.return_value = []
     polish = Mock(return_value=EDITED)
-    if outcome == 'partial':
+    if outcome in ('partial', 'reduced_twice'):
         core.ask_llm.return_value = FULL
-        core.ask_codex_editor.side_effect = [FULL, FAIL_ITEM, FULL, FAIL_ITEM, 'ВЕРДИКТ: PASS']
+        collectors.collect_telegram.return_value += (
+            '\n- Date - Link: https://example.org/blocked\n- Tool - Link: https://example.org/tool')
+        replies = [FULL, FAIL_ITEM, FULL, FAIL_ITEM]
+        if outcome == 'reduced_twice':
+            replies.append('ВЕРДИКТ: FAIL\nПУНКТЫ: 1')
+        core.ask_codex_editor.side_effect = replies + ['ВЕРДИКТ: PASS']
         polish.side_effect = lambda draft, intelligence, ask, **kw: polish_digest(draft, intelligence, ask, skill, **kw)
     elif outcome == 'held':
         polish.side_effect = InfostyleError('review rejected the edit: Не указан автор')
@@ -335,16 +404,20 @@ def test_main_publication_gate(monkeypatch, tmp_path, capsys, outcome, skill):
 
     history.assert_called_once_with()
     assert history.return_value in core.ask_llm.call_args.args[0]
+    assert 'из поля Link' in core.ask_llm.call_args.args[0]
     if outcome != 'quiet':
         assert polish.call_args.kwargs['recent_published'] == history.return_value
-    if outcome == 'partial':
-        assert len(core.ask_codex_editor.call_args_list) == 5
+    if outcome in ('partial', 'reduced_twice'):
+        assert core.ask_codex_editor.call_count == (6 if outcome == 'reduced_twice' else 5)
         for call in core.ask_codex_editor.call_args_list:
             assert history.return_value in call.args[0]
     dedup.close.assert_called_once()
-    if outcome in ('approved', 'partial'):
-        expected = PARTIAL if outcome == 'partial' else EDITED
-        urls = ['https://aenix.io/demo', 'https://example.org/tool'] if outcome == 'partial' else ['https://aenix.io/demo']
+    if outcome in ('approved', 'partial', 'reduced_twice'):
+        expected, urls = {
+            'approved': (EDITED, ['https://aenix.io/demo']),
+            'partial': (PARTIAL, ['https://aenix.io/demo', 'https://example.org/tool']),
+            'reduced_twice': (LAST, ['https://example.org/tool']),
+        }[outcome]
         core.send_tg.assert_called_once_with(expected, title='WORLD INTEL BRIEF', chat_id=main.DIGEST_CHAT)
         save.assert_called_once_with(expected)
         assert audit.call_args.args[-1] == expected
