@@ -1076,13 +1076,18 @@ class TestRadarPrompt:
         assert "Отсутствие отдельного ключа само по себе не повод для новости" in gate
         assert "не приписывай релиз подключаемым агентам" in VIBE_PROMPT
 
-    def test_prompt_excludes_synthetic_inference_benchmarks(self):
+    def test_prompt_filters_inference_experiments_by_operational_benefit(self):
         from main import VIBE_PROMPT
 
         gate = VIBE_PROMPT.split("ЗАПРЕТНЫЕ ВОРОТА —", 1)[1].split("ПОГРАНИЧНЫЕ СЛУЧАИ:", 1)[0]
-        rule = next(line for line in gate.splitlines() if "синтетические стресс-тесты" in line)
-        assert "vLLM" in rule
-        assert "не включай даже с меткой 🔬" in rule
+        assert "стендовые эксперименты с инференсом" in gate
+        rule = gate[gate.index("стендовые эксперименты с инференсом"):]
+        assert "без измеримой пользы для эксплуатации" in rule
+        assert "даже с меткой 🔬" in rule
+        assert "побитовое совпадение" in rule and "сверка журналов" in rule
+        assert "Idemcore" in rule and "vLLM" in rule
+        assert "синтетические стресс-тесты" in rule and "микробенчмарки" in rule
+        assert "меньше VRAM" in rule and "сопоставимой нагрузке" in rule
         assert "реальные продакшен-инциденты" in rule.lower()
         assert "выпущенные исправления" in rule
 
@@ -1247,6 +1252,7 @@ class TestReasoningSuppression:
     def test_ask_llm_returns_only_final_after_think_blocks(self, monkeypatch):
         c = _bare_core()
         monkeypatch.setattr(core_mod, "OLLAMA_API_KEY", "test-key")
+        monkeypatch.delenv("CODEX_BIN", raising=False)
         monkeypatch.setattr(core_mod.shutil, "which", lambda *args, **kwargs: None)
         c._run_ollama = lambda prompt, timeout: (
             "<think>First draft.</think>\n"
@@ -1261,6 +1267,7 @@ class TestReasoningSuppression:
     def test_ask_llm_rejects_unclosed_reasoning_only_output(self, monkeypatch):
         c = _bare_core()
         monkeypatch.setattr(core_mod, "OLLAMA_API_KEY", "test-key")
+        monkeypatch.delenv("CODEX_BIN", raising=False)
         monkeypatch.setattr(core_mod.shutil, "which", lambda *args, **kwargs: None)
         c._run_ollama = lambda prompt, timeout: "<think>Still composing the answer"
 
